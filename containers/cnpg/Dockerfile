@@ -15,6 +15,13 @@ RUN PG_MAJOR=$(ls /usr/lib/postgresql/ | head -n 1) && \
     percona-release setup ppg${PG_MAJOR} && \
     apt-get install -y percona-pg-stat-monitor${PG_MAJOR}
 
+# Smoke test for pg_stat_monitor installation
+RUN PG_MAJOR=$(ls /usr/lib/postgresql/ | head -n 1) && \
+    PGBIN=/usr/lib/postgresql/${PG_MAJOR}/bin && \
+    su postgres -s /bin/sh -c "${PGBIN}/initdb -D /tmp/pgsm-test >/dev/null && \
+      ${PGBIN}/postgres --single -D /tmp/pgsm-test -c shared_preload_libraries=pg_stat_monitor postgres </dev/null" && \
+    rm -rf /tmp/pgsm-test
+
 # # Clean up apt cache
 RUN apt-get clean && rm -rf /var/lib/apt/lists/*
 
