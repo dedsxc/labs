@@ -4,80 +4,113 @@ on:
     paths:
       - 'containers/**'
 
-env:
-  GHCR_REGISTRY: ghcr.io
-  GHCR_REGISTRY_REPO: dedsxc
+permissions:
+  contents: read
 
 jobs:
   discover-modified-containers:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.modified-containers.outputs.matrix }}
+      matrix: ${{ steps.discover.outputs.matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
+          persist-credentials: false
 
-      - name: Get list of modified container directories
-        id: modified-containers
+      - name: Discover containers and platforms
+        id: discover
+        shell: bash
         run: |
-          modified_containers=$(git diff --name-only HEAD~1 HEAD -- "./containers/" | awk -F'/' '{print $2}' | grep -v '^\.' | sort | uniq)
-          echo "modified_containers=$modified_containers"
-          if [ -z "$modified_containers" ]; then
-            echo "No changes detected in containers."
-            matrix='{[]}'
-          else
-            matrix=$(jq -nc --arg containers "$modified_containers" '$containers | split("\n")')
-          fi
+          git diff --name-only --no-renames -z HEAD^1 HEAD -- containers/ > "$RUNNER_TEMP/container-changes"
+          while IFS= read -r -d '' path; do
+            relative=${path#containers/}
+            [[ "$relative" == */* ]] || continue
+            container=${relative%%/*}
+            [[ "$container" != .* && -f "containers/$container/Dockerfile" ]] || continue
+            printf '%s\0' "$container"
+          done < "$RUNNER_TEMP/container-changes" | sort -zu > "$RUNNER_TEMP/build-containers"
+
+          matrix=$(
+            while IFS= read -r -d '' container; do
+              file="containers/$container/PLATFORM"
+              if [[ ! -s "$file" ]]; then
+                echo "Missing or empty PLATFORM: $file" >&2
+                exit 1
+              fi
+              platforms=$(tr -d '[:space:]' < "$file")
+              if [[ ! "$platforms" =~ ^linux/[a-z0-9]+(/[a-z0-9]+)?(,linux/[a-z0-9]+(/[a-z0-9]+)?)*$ ]]; then
+                echo "Expected comma-separated Linux platforms in $file" >&2
+                exit 1
+              fi
+              jq -nc --arg c "$container" --arg p "$platforms" '
+                $p | split(",") | unique[] |
+                {container: $c, platform: ., platform_id: gsub("/"; "-")}'
+            done < "$RUNNER_TEMP/build-containers" | jq -sc '{include: .}'
+          )
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build-test:
     needs: discover-modified-containers
+    if: needs.discover-modified-containers.outputs.matrix != '{"include":[]}'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     strategy:
-      fail-fast: false 
-      matrix: 
-        container: ${{ fromJson(needs.discover-modified-containers.outputs.matrix) }}
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover-modified-containers.outputs.matrix) }}
+    env:
+      LOCAL_IMAGE: pr-build:local
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      
-      - name: Get repository name
-        id: get_repo_name
-        run: |
-          result=$(echo "$GITHUB_REPOSITORY" | awk -F'/' '{print $2}')
-          echo "repo_name=$result" >> $GITHUB_OUTPUT
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        if: matrix.platform != 'linux/amd64'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-    
-      - name: Configure Docker
+
+      # Optional: for Dockerfiles that pull private GHCR base images.
+      - name: Log in to GHCR for pulls
+        if: env.GHCR_USERNAME != '' && env.GHCR_TOKEN != ''
+        env:
+          GHCR_USERNAME: ${{ secrets.CI_BOT_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          registry: ${{ env.GHCR_REGISTRY }}
-          username: ${{ secrets.CI_BOT_USERNAME }}
-          password: ${{ secrets.CI_BOT_TOKEN }}
+          registry: ghcr.io
+          username: ${{ env.GHCR_USERNAME }}
+          password: ${{ env.GHCR_TOKEN }}
 
-      - name: Build-Push image
+      - name: Build and load image locally
+        shell: bash
+        env:
+          CONTAINER: ${{ matrix.container }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          version=$(./containers/${{ matrix.container }}/VERSION)
-          platform=$(cat ./containers/${{ matrix.container }}/PLATFORM)
-          docker buildx build --push --platform $platform -t ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REGISTRY_REPO }}/${{ matrix.container }}:pr-${{ github.event.pull_request.number }} ./containers/${{ matrix.container }}
+          docker buildx build --platform "$PLATFORM" --load \
+            --tag "$LOCAL_IMAGE" "./containers/$CONTAINER"
 
-      # Setup and run vulnerability scanner
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
         with:
-          image-ref: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REGISTRY_REPO }}/${{ matrix.container }}:pr-${{ github.event.pull_request.number }}
-          format: 'json'
-          output: 'trivy-results.json'
+          image-ref: pr-build:local
+          format: json
+          output: trivy-results.json
 
       - name: Build PR comment body
-        if: always()
+        shell: bash
+        env:
+          CONTAINER: ${{ matrix.container }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           critical=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' trivy-results.json)
           high=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length' trivy-results.json)
@@ -108,8 +141,8 @@ jobs:
           } > trivy-comment.md
 
       - name: Post Trivy scan results as PR comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
-        if: always()
         with:
-          header: trivy-${{ matrix.container }}
+          header: trivy-${{ matrix.container }}-${{ matrix.platform }}
           path: trivy-comment.md
