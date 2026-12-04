@@ -116,7 +116,7 @@ run() {
   set +e
   OUT=$(env PATH="$ROOT/bin:$PATH" GITHUB_REPOSITORY=dedsxc/labs GH_TOKEN=fake \
     CONTAINER="$1" IMAGE_VERSION="$2" IMAGE_DIGEST="$3" IMAGE_PLATFORMS="$4" TARGET_SHA="$5" \
-    "$SCRIPT" 2>&1)
+    bash "$SCRIPT" 2>&1)
   RC=$?
   set -e
 }
@@ -299,7 +299,7 @@ chmod +x "$ROOT/bin/gh-broken"
 mkdir -p "$ROOT/broken"; ln -sf "$ROOT/bin/gh-broken" "$ROOT/broken/gh"
 set +e
 OUT=$(env PATH="$ROOT/broken:$PATH" GITHUB_REPOSITORY=dedsxc/labs CONTAINER=ollama IMAGE_VERSION=1.0.0 \
-  IMAGE_DIGEST="$DIGEST_A" IMAGE_PLATFORMS=linux/amd64 TARGET_SHA="$SHA_A" "$SCRIPT" 2>&1)
+  IMAGE_DIGEST="$DIGEST_A" IMAGE_PLATFORMS=linux/amd64 TARGET_SHA="$SHA_A" bash "$SCRIPT" 2>&1)
 RC=$?
 set -e
 check "non-zero" test "$RC" -ne 0
