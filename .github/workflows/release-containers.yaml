@@ -37,6 +37,8 @@ jobs:
   build-and-push:
     needs: discover-modified-containers
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     strategy:
       fail-fast: false 
       matrix: 
@@ -44,6 +46,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       
       - name: Get repository name
         id: get_repo_name
@@ -62,7 +66,26 @@ jobs:
           password: ${{ secrets.CI_BOT_TOKEN }}
 
       - name: Build-Push image
+        id: build
+        env:
+          CONTAINER: ${{ matrix.container }}
         run: |
-          version=$(./containers/${{ matrix.container }}/VERSION)
-          platform=$(cat ./containers/${{ matrix.container }}/PLATFORM)
-          docker buildx build --push --platform $platform -t ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REGISTRY_REPO }}/${{ matrix.container }}:$version ./containers/${{ matrix.container }}
+          set -euo pipefail
+          version=$("./containers/$CONTAINER/VERSION")
+          platform=$(cat "./containers/$CONTAINER/PLATFORM")
+          image_ref="${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REGISTRY_REPO }}/$CONTAINER:$version"
+          metadata="$RUNNER_TEMP/build-metadata-$CONTAINER.json"
+          docker buildx build --push --platform "$platform" --metadata-file "$metadata" -t "$image_ref" "./containers/$CONTAINER"
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$metadata")
+          { echo "version=$version"; echo "image_ref=$image_ref"; echo "digest=$digest"; } >> "$GITHUB_OUTPUT"
+
+      - name: Create digest release
+        if: success() && steps.build.outputs.digest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.container }}
+          VERSION: ${{ steps.build.outputs.version }}
+          IMAGE_REF: ${{ steps.build.outputs.image_ref }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: bash .github/scripts/release-container.sh
