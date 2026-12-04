@@ -36,6 +36,17 @@ To add an image, create the folder with these three files. A merge to `main` bui
 modified images, and a daily job rebuilds an image when its `VERSION` differs from the latest tag.
 Pull requests only build the modified images.
 
+Each pushed version also gets a GitHub Release tagged `container/<name>/<version>`, with the pinned
+reference ready to copy:
+
+```text
+ghcr.io/dedsxc/<name>:<version>@sha256:<digest>
+```
+
+Moving tags such as `main` or `dev` get no release. A rebuild of an existing version with a new
+digest gets its own `container/<name>/<version>-<digest prefix>` release and existing releases are
+never changed. Image releases are not marked as Latest, so the Helm chart releases keep that badge.
+
 ## Contributing
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, and `feat!:`

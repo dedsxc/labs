@@ -6,6 +6,9 @@ on:
     paths:
       - 'containers/**'
 
+permissions:
+  contents: read
+
 env:
   GHCR_REGISTRY: ghcr.io
   GHCR_REGISTRY_REPO: dedsxc
@@ -20,40 +23,73 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Get list of modified container directories
         id: modified-containers
+        shell: bash
         run: |
-          modified_containers=$(git diff --name-only HEAD~1 HEAD -- "./containers" | awk -F'/' '{print $2}' | grep -v '^\.' | sort | uniq)
-          echo "modified_containers=$modified_containers"
-          if [ -z "$modified_containers" ]; then
-            echo "No changes detected in containers."
-            matrix='{[]}'
-          else
-            matrix=$(jq -nc --arg containers "$modified_containers" '$containers | split("\n")')
-          fi
+          git diff --name-only --no-renames -z HEAD^1 HEAD -- containers/ > "$RUNNER_TEMP/container-changes"
+          matrix=$(
+            while IFS= read -r -d '' path; do
+              relative=${path#containers/}
+              [[ "$relative" == */* ]] || continue
+              container=${relative%%/*}
+              # Skip hidden folders and deleted or incomplete images.
+              [[ "$container" != .* && -f "containers/$container/Dockerfile" && -x "containers/$container/VERSION" ]] || continue
+              printf '%s\n' "$container"
+            done < "$RUNNER_TEMP/container-changes" | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))'
+          )
+          echo "Modified containers: $matrix"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build-and-push:
     needs: discover-modified-containers
+    if: needs.discover-modified-containers.outputs.matrix != '[]'
     runs-on: ubuntu-latest
+    # contents: write is only needed to create the tag and GitHub Release with
+    # GITHUB_TOKEN. GHCR is pushed with CI_BOT_TOKEN, so no packages permission.
+    permissions:
+      contents: write
     strategy:
-      fail-fast: false 
-      matrix: 
-        container: ${{ fromJson(needs.discover-modified-containers.outputs.matrix) }}
+      fail-fast: false
+      matrix:
+        container: ${{ fromJSON(needs.discover-modified-containers.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      
-      - name: Get repository name
-        id: get_repo_name
+        with:
+          persist-credentials: false
+
+      - name: Resolve version and platforms
+        id: meta
+        shell: bash
+        env:
+          CONTAINER: ${{ matrix.container }}
         run: |
-          result=$(echo "$GITHUB_REPOSITORY" | awk -F'/' '{print $2}')
-          echo "repo_name=$result" >> $GITHUB_OUTPUT
+          version=$("./containers/$CONTAINER/VERSION")
+          if [[ ! "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ || "${version,,}" == null ]]; then
+            echo "::error::Invalid tag '$version' printed by containers/$CONTAINER/VERSION"
+            exit 1
+          fi
+          platforms=$(tr -d '[:space:]' < "containers/$CONTAINER/PLATFORM")
+          if [[ ! "$platforms" =~ ^linux/[a-z0-9]+(/[a-z0-9]+)?(,linux/[a-z0-9]+(/[a-z0-9]+)?)*$ ]]; then
+            echo "::error::Expected comma-separated Linux platforms in containers/$CONTAINER/PLATFORM"
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "platforms=$platforms"
+            echo "image=$GHCR_REGISTRY/$GHCR_REGISTRY_REPO/$CONTAINER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        if: steps.meta.outputs.platforms != 'linux/amd64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-    
+
       - name: Configure Docker
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -62,7 +98,25 @@ jobs:
           password: ${{ secrets.CI_BOT_TOKEN }}
 
       - name: Build-Push image
-        run: |
-          version=$(./containers/${{ matrix.container }}/VERSION)
-          platform=$(cat ./containers/${{ matrix.container }}/PLATFORM)
-          docker buildx build --push --platform $platform -t ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REGISTRY_REPO }}/${{ matrix.container }}:$version ./containers/${{ matrix.container }}
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./containers/${{ matrix.container }}
+          platforms: ${{ steps.meta.outputs.platforms }}
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+          push: true
+
+      # Runs only after a successful push. The digest is the one of the pushed
+      # manifest or index, not of a base image or a single-platform child.
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTAINER: ${{ matrix.container }}
+          IMAGE_VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_PLATFORMS: ${{ steps.meta.outputs.platforms }}
+          IMAGE_REGISTRY: ${{ env.GHCR_REGISTRY }}
+          IMAGE_NAMESPACE: ${{ env.GHCR_REGISTRY_REPO }}
+          TARGET_SHA: ${{ github.sha }}
+        run: bash .github/scripts/publish-container-release.sh
