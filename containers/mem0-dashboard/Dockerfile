@@ -32,6 +32,9 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 COPY --from=fetcher /tmp/mem0-src/server/dashboard/ ./
+# Node >= 25 no longer bundles Corepack; install it explicitly so the
+# dashboard's pinned packageManager (pnpm) can be provisioned.
+RUN npm install -g corepack@0.36.0
 RUN corepack enable pnpm && pnpm install --frozen-lockfile
 
 ENV NEXT_TELEMETRY_DISABLED=1
