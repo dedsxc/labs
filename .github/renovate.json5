@@ -15,6 +15,12 @@
       "automerge": true
     },
     // Containers
+    // Pin mem0-server to Python 3.12 (upstream pins pydantic-core==2.27.2, no cp315 wheels)
+    {
+      "matchFileNames": ["containers/mem0-server/Dockerfile"],
+      "matchPackageNames": ["python"],
+      "allowedVersions": "<3.13"
+    },
     {
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest", "pinDigest"],
