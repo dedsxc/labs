@@ -1,5 +1,5 @@
 # --- Serve with nginx ---
-FROM nginx:1.31-alpine-perl@sha256:47f4fa466f77d4714afe2c87d2281a2e453576dfb7b580516a3b79b3fc630602
+FROM nginx:1.31-alpine-perl@sha256:772c22f4594db4bffb957f6889eef215c4bde87b14cbc251f240a43641bfe903
 
 COPY ./www /usr/share/nginx/html
 
