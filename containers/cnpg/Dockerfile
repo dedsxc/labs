@@ -1,4 +1,4 @@
-FROM ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:2c01920338218c98ca3187ab7a7af35e2398dce8cfda934c37defffbb602843c
+FROM ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:d4d779d419b39affea1877ef054e387c2738eef11e22d87ef8f0658b9fa48cf0
 
 USER root 
 
